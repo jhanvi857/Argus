@@ -14,13 +14,15 @@ Aggregator portals (such as LinkedIn or Indeed) often surface stale, duplicate, 
 - [4. Data Pipeline and LangGraph Workflows](#4-data-pipeline-and-langgraph-workflows)
 - [5. Database Schema & User Preferences](#5-database-schema--user-preferences)
 - [6. Resume Library, ATS-Fit Scoring & Application Pinning](#6-resume-library-ats-fit-scoring--application-pinning)
-- [7. Target Company Directory](#7-target-company-directory)
-- [8. Model Context Protocol (MCP) Server](#8-model-context-protocol-mcp-server)
-- [9. Community & Curated Prep Intelligence](#9-community--curated-prep-intelligence)
-- [10. Monitoring Preferences & Differential Filtering](#10-monitoring-preferences--differential-filtering)
-- [11. Setup and Deployment](#11-setup-and-deployment)
-- [12. Test Suite Verification](#12-test-suite-verification)
-- [13. License](#13-license)
+- [7. Target Company Directory & Onboarding Guide](#7-target-company-directory--onboarding-guide)
+- [8. Storage Management & Retention Policy (Neon DB)](#8-storage-management--retention-policy-neon-db)
+- [9. Ingestion Health Monitoring & Telemetry](#9-ingestion-health-monitoring--telemetry)
+- [10. Model Context Protocol (MCP) Server](#10-model-context-protocol-mcp-server)
+- [11. Community & Curated Prep Intelligence](#11-community--curated-prep-intelligence)
+- [12. Monitoring Preferences & Differential Filtering](#12-monitoring-preferences--differential-filtering)
+- [13. Setup and Deployment](#13-setup-and-deployment)
+- [14. Test Suite Verification](#14-test-suite-verification)
+- [15. License](#15-license)
 
 ---
 
@@ -448,7 +450,7 @@ Argus provides a security-hardened resume management subsystem, transparent ATS 
 
 ---
 
-## 7. Target Company Directory
+## 7. Target Company Directory & Onboarding Guide
 
 Argus monitors 94 tier-1 companies structured into eight distinct sectors in `config/companies.yaml`:
 
@@ -463,9 +465,100 @@ Argus monitors 94 tier-1 companies structured into eight distinct sectors in `co
 | **Chips / Systems / Infra** | `chips_systems_infra` | 9 | Workday, Greenhouse, Custom | HackerRank, Technical Interviews |
 | **Growth Stage Startups** | `growth_stage_startups` | 11 | Greenhouse, Lever, Custom | HackerRank, CoderPad |
 
+### 7.1 How to Add a Monitored Company (`config/companies.yaml`)
+
+Argus is designed to monitor **official career endpoints only**, never third-party aggregators (LinkedIn, Indeed). To onboard a new employer or fix an existing entry:
+
+#### 1. Selecting the `ats_type`
+Match the company's portal architecture to one of Argus's built-in adapters:
+- `greenhouse`: For companies using Greenhouse Board API (`https://boards-api.greenhouse.io/v1/boards/{board_token}/jobs`). Example: Stripe, Jane Street, Figma.
+- `lever`: For companies using Lever API (`https://api.lever.co/v0/postings/{site}`). Example: Razorpay, Zepto, Postman.
+- `workday`: For enterprise companies using Workday CXS endpoints (`https://{tenant}.{cluster}.myworkdayjobs.com/wday/cxs/{tenant}/{client_site}/jobs`). Example: Salesforce (`salesforce.wd12`), Walmart Global Tech (`walmart.wd504`), Mastercard (`mastercard.wd1`).
+- `eightfold`: For companies on Eightfold AI (`https://{subdomain}.eightfold.ai/api/apply/v2/jobs` or PCSX search `https://{subdomain}.eightfold.ai/api/pcsx/search?domain={domain}`). Example: PayPal (`paypal.eightfold.ai`).
+- `custom`: For proprietary ATS platforms (e.g. Amazon, Google, Microsoft, Apple, Goldman Sachs) or pending dedicated reverse-engineered adapters.
+
+#### 2. Reverse-Engineering Endpoints via Browser DevTools
+Never scrape JS-rendered HTML: modern career sites render via React/Angular and yield an empty HTML shell. Always locate the underlying JSON XHR:
+1. Open the company's official career search page in Chrome.
+2. Press `F12` to open DevTools, select the **Network** tab, and toggle the filter to **Fetch/XHR**.
+3. Search or filter jobs (e.g. enter "Software Engineer Intern").
+4. Inspect outgoing network requests returning JSON job cards:
+   - For **Workday**: Look for requests to `/wday/cxs/{tenant}/{client_site}/jobs`. Note the exact cluster subdomain (`wd1`, `wd5`, `wd12`, `wd504`) and client site name (e.g. `External`, `Visa_Early_Careers`).
+   - For **Eightfold**: Look for `/api/pcsx/search` or `/api/apply/v2/jobs`.
+   - For **Custom**: Look for proprietary GraphQL or REST endpoints returning role lists.
+5. **Mandatory Verification**: Always verify the endpoint with a real terminal request (`curl -s -X POST ...` or Python `requests`) before updating `config/companies.yaml`. Confirm it returns HTTP 200 with genuine postings. If an endpoint cannot be verified (e.g. bot protection or transient maintenance), mark it as `ats_type: custom` and add a comment indicating it is pending manual verification.
+
 ---
 
-## 7. Model Context Protocol (MCP) Server
+## 8. Storage Management & Retention Policy (Neon DB)
+
+Argus is optimized for low-footprint cloud databases such as Neon's free PostgreSQL tier. Storage growth is strictly bounded by automated deduplication and scheduled lifecycle cleanup.
+
+### 8.1 Normalized Snapshot Deduplication
+- Enterprise ATS endpoints often inject volatile relative timestamps (e.g. "posted 2 hours ago") or reorder JSON fields, causing raw JSON hashes to churn every run.
+- Argus computes a stable SHA-256 hash across a **normalized view** of sorted posting tuples: `(external_id, title, url)`.
+- When the normalized hash matches the company's previous snapshot, the database write is skipped entirely.
+- Snapshots are automatically pruned to retain strictly the latest **2 snapshots per company**.
+
+### 8.2 Configurable Data Retention (`cleanup_old_data`)
+Every run of the `/digest/run` production endpoint automatically executes `cleanup_old_data()`, governed by environment variables:
+
+| Variable | Default | Purpose |
+|---|:---:|---|
+| `POSTING_RETENTION_DAYS` | `30` | Deletes stale unapplied postings whose `last_seen_at` is older than N days. |
+| `RAW_JSON_RETENTION_DAYS` | `14` | Sets `raw_json = NULL` for older unapplied postings to reclaim JSONB storage while preserving core searchable metadata (`title`, `team`, `location`, `url`). |
+
+> [!IMPORTANT]
+> **Application Preservation Invariant**: Postings linked to candidate applications (`applications.posting_id`) are **NEVER deleted**, regardless of age. Their `raw_json` and pinned resume attachments remain permanently preserved for audit and interview tracking.
+
+### 8.3 Health Telemetry Pruning
+Execution health history in `company_run_health` is automatically capped to the last **30 runs per company**, preventing unbounded log accumulation.
+
+---
+
+## 9. Ingestion Health Monitoring & Telemetry
+
+To eliminate silent scraping failures, Argus tracks per-company execution health across every ingestion cycle.
+
+### 9.1 Observability & Health Endpoint (`GET /companies/health`)
+Querying `GET /companies/health` returns real-time operational status for all monitored employers:
+
+```json
+[
+  {
+    "company_id": 12,
+    "company_name": "Salesforce",
+    "last_run": "2026-11-21T09:15:00Z",
+    "last_status": "success",
+    "last_jobs_fetched": 1612,
+    "last_error": null,
+    "consecutive_failures": 0
+  },
+  {
+    "company_id": 25,
+    "company_name": "PendingCorp",
+    "last_run": "2026-11-21T09:15:00Z",
+    "last_status": "warning",
+    "last_jobs_fetched": 0,
+    "last_error": "awaiting_custom_adapter",
+    "consecutive_failures": 3
+  }
+]
+```
+
+### 9.2 Failure & Warning Classification
+- **Warning**: Postings returning 0 jobs (from a previously non-empty source) or companies marked `awaiting_custom_adapter` are flagged as **warnings**, not silent successes.
+- **Failed**: Network timeouts, HTTP 4xx/5xx responses, or unhandled parser exceptions.
+- **Dashboard Alert Badges**: The frontend dashboard displays prominent alert banners when any monitored employer experiences 2 or more consecutive failures/warnings.
+
+### 9.3 Irrelevant Postings Dashboard Toggle
+Argus's Ingestion LangGraph classifies postings by role and location relevance (`relevant: true/false`). Candidates can toggle the dashboard view between:
+- **Relevant Only (Default)**: Clean feed showing exclusively vetted matching opportunities.
+- **Show Irrelevant**: Exposes postings flagged as irrelevant with an `Irrelevant: Role/Location Mismatch` tag, enabling transparent inspection of why a specific role was filtered.
+
+---
+
+## 10. Model Context Protocol (MCP) Server
 
 Argus exposes a standard Model Context Protocol server over stdio, enabling Claude Desktop or AI pair programmers to query live job tracking data directly.
 
@@ -503,7 +596,7 @@ Add this configuration to your Claude Desktop config file:
 
 ---
 
-## 8. Community & Curated Prep Intelligence
+## 11. Community & Curated Prep Intelligence
 
 Argus unifies internal candidate interview logs with curated external debriefs in a unified **Experiences Panel** without aggregator noise or credit limits:
 
@@ -531,7 +624,7 @@ Argus unifies internal candidate interview logs with curated external debriefs i
 
 ---
 
-## 9. Monitoring Preferences & Differential Filtering
+## 12. Monitoring Preferences & Differential Filtering
 
 Argus features a dedicated monitoring profile interface to configure differential ATS ingestion filters, target role thresholds, and notification delivery options with zero dummy data or placeholders.
 
@@ -576,16 +669,16 @@ Argus features a dedicated monitoring profile interface to configure differentia
 
 ---
 
-## 10. Setup and Deployment
+## 13. Setup and Deployment
 
-### 10.1 Prerequisites
+### 13.1 Prerequisites
 
 - Python 3.11 or higher
 - Node.js 20 or higher
 - Docker and Docker Compose
 - PostgreSQL 16 (if running standalone without Docker)
 
-### 10.2 Environment Configuration
+### 13.2 Environment Configuration
 
 Create a `.env` file in the root directory based on `.env.example`:
 
@@ -620,9 +713,13 @@ SMTP_PASS=re_your_resend_api_key_here
 
 # Production Scheduled Trigger Security (Optional)
 CRON_SECRET=your_secure_cron_secret_here
+
+# Storage Retention & Database Limits (Neon Free Tier Optimization)
+POSTING_RETENTION_DAYS=30
+RAW_JSON_RETENTION_DAYS=14
 ```
 
-### 10.3 Running Production Stack (Headless Cron + Resend)
+### 13.3 Running Production Stack (Headless Cron + Resend)
 
 To boot the lean production stack (PostgreSQL, FastAPI backend, and Frontend UI) without n8n:
 
@@ -640,7 +737,7 @@ Triggering production digest:
 curl -X POST "http://localhost:8000/digest/run" -H "Content-Type: application/json"
 ```
 
-### 10.4 Running Local Development Stack (with n8n)
+### 13.4 Running Local Development Stack (with n8n)
 
 To boot PostgreSQL, FastAPI, Frontend, and the n8n interactive automation console simultaneously:
 
@@ -654,7 +751,7 @@ Access points:
 - n8n Automation Console: `http://localhost:5678`
 - PostgreSQL: `localhost:5432`
 
-### 10.5 Native Development Setup (without Docker)
+### 13.5 Native Development Setup (without Docker)
 
 If running components natively without Docker:
 
@@ -679,19 +776,13 @@ npm run dev
 
 ---
 
-## 11. Test Suite Verification
+## 14. Test Suite Verification
 
-The project includes an extensive test suite covering configuration loading, database adapters, the ingestion pipeline, LangGraph state machines, Phase 8 enterprise adapters, the MCP server, experience logs, and end-to-end integration:
+The project includes an extensive test suite covering configuration loading, database adapters, the ingestion pipeline, LangGraph state machines, Phase 8 enterprise adapters, the MCP server, experience logs, storage retention, and end-to-end integration:
 
 ```bash
 # Run all unit and integration tests
 python -m unittest discover tests
-```
-
-Output:
-```
-Ran 113 tests in 16.233s
-OK
 ```
 
 Frontend production verification:
@@ -699,14 +790,10 @@ Frontend production verification:
 cd frontend
 npm run build
 ```
-Output:
-```
-built in 6.58s with 0 TypeScript errors
-```
 
 ---
 
-## 12. License
+## 15. License
 
 Argus is developed for automated career monitoring and job-to-project matching under the MIT License.
 
