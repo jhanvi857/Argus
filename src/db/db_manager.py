@@ -56,6 +56,20 @@ class DatabaseManager:
                 cur.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS resume_version_id INTEGER REFERENCES resume_versions(id) ON DELETE RESTRICT;")
                 cur.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS applied_at TIMESTAMPTZ;")
                 cur.execute("ALTER TABLE applications ADD COLUMN IF NOT EXISTS ats_score_at_apply INTEGER;")
+                cur.execute("ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS payload_hash VARCHAR(64);")
+                cur.execute("""
+                    CREATE TABLE IF NOT EXISTS company_run_health (
+                        id SERIAL PRIMARY KEY,
+                        company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+                        ran_at TIMESTAMPTZ DEFAULT NOW(),
+                        status VARCHAR(50) NOT NULL,
+                        jobs_fetched INTEGER NOT NULL DEFAULT 0,
+                        error TEXT,
+                        duration NUMERIC(8, 2)
+                    );
+                """)
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_snapshots_payload_hash ON snapshots(company_id, payload_hash);")
+                cur.execute("CREATE INDEX IF NOT EXISTS idx_company_run_health_company_ran_at ON company_run_health(company_id, ran_at DESC);")
             conn.commit()
         return True
 
@@ -149,19 +163,101 @@ class DatabaseManager:
                 row = cur.fetchone()
                 return Company(**dict(row)) if row else None
 
-    def create_snapshot(self, company_id: int, raw_payload: Dict[str, Any]) -> int:
-        """Stores a raw scrape payload snapshot for a company."""
+    @staticmethod
+    def compute_normalized_payload_hash(
+        extracted_postings: Optional[List[Any]] = None,
+        raw_payload: Optional[Dict[str, Any]] = None,
+    ) -> str:
+        """Computes SHA256 of sorted (external_id, title, url) to avoid volatile timestamps/ordering."""
+        import hashlib
+        import json
+
+        items = []
+        if extracted_postings:
+            for p in extracted_postings:
+                ext_id = str(getattr(p, "external_id", "") or "").strip()
+                title = str(getattr(p, "title", "") or "").strip().lower()
+                url = str(getattr(p, "url", "") or "").strip()
+                items.append((ext_id, title, url))
+            items.sort()
+        elif isinstance(raw_payload, dict):
+            job_list = (
+                raw_payload.get("data", {}).get("positions")
+                if isinstance(raw_payload.get("data"), dict)
+                else None
+            )
+            if job_list is None:
+                job_list = (
+                    raw_payload.get("positions")
+                    or raw_payload.get("jobPostings")
+                    or raw_payload.get("jobs")
+                    or []
+                )
+            if isinstance(job_list, list) and job_list:
+                for j in job_list:
+                    if isinstance(j, dict):
+                        ext_id = str(j.get("id") or j.get("external_id") or j.get("externalPath") or j.get("position_id") or "").strip()
+                        title = str(j.get("title") or j.get("name") or "").strip().lower()
+                        url = str(j.get("url") or j.get("canonicalPositionUrl") or j.get("positionUrl") or "").strip()
+                        items.append((ext_id, title, url))
+                items.sort()
+            else:
+                items = [(str(raw_payload.get("status", "")), str(raw_payload.get("company", "")), "")]
+        encoded = json.dumps(items, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()
+
+    def create_snapshot(
+        self,
+        company_id: int,
+        raw_payload: Dict[str, Any],
+        extracted_postings: Optional[List[Any]] = None,
+    ) -> int:
+        """Stores a raw scrape payload snapshot for a company with normalized deduplication."""
+        payload_hash = self.compute_normalized_payload_hash(
+            extracted_postings=extracted_postings, raw_payload=raw_payload
+        )
         with self.get_connection() as conn:
             with conn.cursor() as cur:
+                # Check latest snapshot for this company
                 cur.execute(
                     """
-                    INSERT INTO snapshots (company_id, raw_payload, fetched_at)
-                    VALUES (%s, %s, NOW())
+                    SELECT id, payload_hash FROM snapshots
+                    WHERE company_id = %s
+                    ORDER BY fetched_at DESC, id DESC
+                    LIMIT 1;
+                    """,
+                    (company_id,),
+                )
+                latest = cur.fetchone()
+                if latest and latest[1] == payload_hash:
+                    # Skip duplicate insert
+                    return latest[0]
+
+                # Insert new snapshot with payload_hash
+                cur.execute(
+                    """
+                    INSERT INTO snapshots (company_id, raw_payload, fetched_at, payload_hash)
+                    VALUES (%s, %s, NOW(), %s)
                     RETURNING id;
                     """,
-                    (company_id, Json(raw_payload)),
+                    (company_id, Json(raw_payload), payload_hash),
                 )
                 snapshot_id = cur.fetchone()[0]
+
+                # Keep only latest 2 snapshots for this company
+                cur.execute(
+                    """
+                    DELETE FROM snapshots
+                    WHERE company_id = %s
+                      AND id NOT IN (
+                          SELECT id FROM snapshots
+                          WHERE company_id = %s
+                          ORDER BY fetched_at DESC, id DESC
+                          LIMIT 2
+                      );
+                    """,
+                    (company_id, company_id),
+                )
             conn.commit()
         return snapshot_id
 
@@ -1442,6 +1538,192 @@ class DatabaseManager:
         if item.get("created_at"):
             item["created_at"] = str(item["created_at"])
         return item
+
+    def cleanup_old_data(
+        self,
+        posting_retention_days: Optional[int] = None,
+        raw_json_retention_days: Optional[int] = None,
+    ) -> Dict[str, int]:
+        """Cleans up old postings, raw JSON payloads, snapshots, and health records to prevent Neon DB bloat.
+
+        Rules:
+        a) Delete postings where last_seen_at is older than posting_retention_days (default 30)
+           that have NO row in applications. NEVER delete a posting that has an application!
+        b) Set raw_json = NULL for postings older than raw_json_retention_days (default 14) without an application.
+        c) Snapshot pruning: keep only latest 2 snapshots per company.
+        d) Company run health pruning: keep only latest 30 rows per company.
+        """
+        posting_days = (
+            posting_retention_days
+            if posting_retention_days is not None
+            else int(os.getenv("POSTING_RETENTION_DAYS", "30"))
+        )
+        raw_json_days = (
+            raw_json_retention_days
+            if raw_json_retention_days is not None
+            else int(os.getenv("RAW_JSON_RETENTION_DAYS", "14"))
+        )
+
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                # a) Delete old postings without applications
+                cur.execute(
+                    """
+                    DELETE FROM postings
+                    WHERE last_seen_at < NOW() - (%s || ' days')::INTERVAL
+                      AND id NOT IN (SELECT posting_id FROM applications WHERE posting_id IS NOT NULL);
+                    """,
+                    (posting_days,),
+                )
+                deleted_postings = cur.rowcount
+
+                # b) Nullify old raw_json without applications
+                cur.execute(
+                    """
+                    UPDATE postings
+                    SET raw_json = NULL,
+                        updated_at = NOW()
+                    WHERE raw_json IS NOT NULL
+                      AND last_seen_at < NOW() - (%s || ' days')::INTERVAL
+                      AND id NOT IN (SELECT posting_id FROM applications WHERE posting_id IS NOT NULL);
+                    """,
+                    (raw_json_days,),
+                )
+                pruned_raw_json = cur.rowcount
+
+                # c) Keep only latest 2 snapshots per company
+                cur.execute(
+                    """
+                    DELETE FROM snapshots
+                    WHERE id IN (
+                        SELECT id FROM (
+                            SELECT id, ROW_NUMBER() OVER (PARTITION BY company_id ORDER BY fetched_at DESC, id DESC) AS rn
+                            FROM snapshots
+                        ) ranked
+                        WHERE ranked.rn > 2
+                    );
+                    """
+                )
+                pruned_snapshots = cur.rowcount
+
+                # d) Keep only latest 30 health records per company
+                cur.execute(
+                    """
+                    DELETE FROM company_run_health
+                    WHERE id IN (
+                        SELECT id FROM (
+                            SELECT id, ROW_NUMBER() OVER (PARTITION BY company_id ORDER BY ran_at DESC, id DESC) AS rn
+                            FROM company_run_health
+                        ) ranked
+                        WHERE ranked.rn > 30
+                    );
+                    """
+                )
+                pruned_health = cur.rowcount
+
+            conn.commit()
+
+        import logging
+        logger = logging.getLogger(__name__)
+        logger.info(
+            f"[cleanup_old_data] Completed: deleted {deleted_postings} postings (> {posting_days}d), "
+            f"cleared {pruned_raw_json} raw_json (> {raw_json_days}d), "
+            f"pruned {pruned_snapshots} snapshots (kept <= 2/company), "
+            f"pruned {pruned_health} health records (kept <= 30/company)"
+        )
+
+        return {
+            "deleted_postings": deleted_postings,
+            "pruned_raw_json": pruned_raw_json,
+            "pruned_snapshots": pruned_snapshots,
+            "pruned_health_records": pruned_health,
+        }
+
+    def record_company_health(
+        self,
+        company_id: int,
+        status: str,
+        jobs_fetched: int = 0,
+        error: Optional[str] = None,
+        duration: Optional[float] = None,
+    ) -> int:
+        """Records a single company health run into company_run_health."""
+        with self.get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO company_run_health (company_id, status, jobs_fetched, error, duration, ran_at)
+                    VALUES (%s, %s, %s, %s, %s, NOW())
+                    RETURNING id;
+                    """,
+                    (company_id, status, jobs_fetched, error, duration),
+                )
+                health_id = cur.fetchone()[0]
+            conn.commit()
+        return health_id
+
+    def get_company_health_summary(self) -> List[Dict[str, Any]]:
+        """Returns health telemetry, consecutive failure counts, and latest run per company."""
+        with self.get_connection() as conn:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(
+                    """
+                    SELECT 
+                        c.id AS company_id,
+                        c.name AS company_name,
+                        c.ats_type,
+                        c.careers_page_url,
+                        c.last_checked_at,
+                        h.status AS last_status,
+                        h.jobs_fetched AS last_jobs_fetched,
+                        h.error AS last_error,
+                        h.duration AS last_duration,
+                        h.ran_at AS last_ran_at
+                    FROM companies c
+                    LEFT JOIN LATERAL (
+                        SELECT status, jobs_fetched, error, duration, ran_at
+                        FROM company_run_health
+                        WHERE company_id = c.id
+                        ORDER BY ran_at DESC, id DESC
+                        LIMIT 1
+                    ) h ON TRUE
+                    ORDER BY c.name;
+                    """
+                )
+                summary_rows = cur.fetchall()
+
+                cur.execute(
+                    """
+                    SELECT company_id, status, jobs_fetched, ran_at
+                    FROM company_run_health
+                    ORDER BY company_id, ran_at DESC;
+                    """
+                )
+                all_runs = cur.fetchall()
+
+        runs_by_company: Dict[int, List[Dict[str, Any]]] = {}
+        for r in all_runs:
+            runs_by_company.setdefault(r["company_id"], []).append(r)
+
+        results = []
+        for row in summary_rows:
+            cid = row["company_id"]
+            c_runs = runs_by_company.get(cid, [])
+            consecutive_failures = 0
+            for run in c_runs:
+                if run["status"] in ("failed", "warning") or run["jobs_fetched"] == 0:
+                    consecutive_failures += 1
+                else:
+                    break
+
+            res = dict(row)
+            res["consecutive_failures"] = consecutive_failures
+            if res.get("last_ran_at"):
+                res["last_ran_at"] = str(res["last_ran_at"])
+            if res.get("last_checked_at"):
+                res["last_checked_at"] = str(res["last_checked_at"])
+            results.append(res)
+        return results
 
 
 

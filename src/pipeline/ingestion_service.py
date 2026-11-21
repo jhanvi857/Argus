@@ -76,8 +76,10 @@ class IngestionPipeline:
         logger.info(f"[{company_record.name}] Fetching ATS payload via {adapter.__class__.__name__}...")
         raw_payload, extracted_postings = adapter.fetch_and_parse()
 
-        # Step 2: Store snapshot in PostgreSQL
-        snapshot_id = self.db.create_snapshot(company_record.id, raw_payload)
+        # Step 2: Store snapshot in PostgreSQL with normalized deduplication
+        snapshot_id = self.db.create_snapshot(
+            company_record.id, raw_payload, extracted_postings=extracted_postings
+        )
         logger.info(f"[{company_record.name}] Stored snapshot #{snapshot_id} ({len(extracted_postings)} postings parsed)")
 
         # Step 3: Fetch existing postings and run diff engine

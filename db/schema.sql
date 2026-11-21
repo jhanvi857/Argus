@@ -18,7 +18,19 @@ CREATE TABLE IF NOT EXISTS snapshots (
     id SERIAL PRIMARY KEY,
     company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
     fetched_at TIMESTAMPTZ DEFAULT NOW(),
-    raw_payload JSONB NOT NULL
+    raw_payload JSONB NOT NULL,
+    payload_hash VARCHAR(64)
+);
+
+-- 2b. Company Run Health Table: Ingestion run telemetry & error tracking
+CREATE TABLE IF NOT EXISTS company_run_health (
+    id SERIAL PRIMARY KEY,
+    company_id INTEGER NOT NULL REFERENCES companies(id) ON DELETE CASCADE,
+    ran_at TIMESTAMPTZ DEFAULT NOW(),
+    status VARCHAR(50) NOT NULL,
+    jobs_fetched INTEGER NOT NULL DEFAULT 0,
+    error TEXT,
+    duration NUMERIC(8, 2)
 );
 
 -- 3. Postings Table: Official job postings extracted and classified
@@ -160,6 +172,8 @@ CREATE INDEX IF NOT EXISTS idx_postings_notified_at ON postings(notified_at);
 CREATE INDEX IF NOT EXISTS idx_postings_first_seen_at ON postings(first_seen_at DESC);
 CREATE INDEX IF NOT EXISTS idx_snapshots_company_id ON snapshots(company_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_fetched_at ON snapshots(fetched_at DESC);
+CREATE INDEX IF NOT EXISTS idx_snapshots_payload_hash ON snapshots(company_id, payload_hash);
+CREATE INDEX IF NOT EXISTS idx_company_run_health_company_ran_at ON company_run_health(company_id, ran_at DESC);
 CREATE INDEX IF NOT EXISTS idx_matches_posting_id ON matches(posting_id);
 CREATE INDEX IF NOT EXISTS idx_resume_versions_hash ON resume_versions(file_hash);
 CREATE INDEX IF NOT EXISTS idx_resume_versions_archived ON resume_versions(is_archived);

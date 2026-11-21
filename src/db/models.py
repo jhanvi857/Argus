@@ -97,6 +97,17 @@ class Snapshot(BaseModel):
     company_id: int
     fetched_at: Optional[datetime] = None
     raw_payload: Dict[str, Any]
+    payload_hash: Optional[str] = None
+
+
+class CompanyRunHealth(BaseModel):
+    id: Optional[int] = None
+    company_id: int
+    ran_at: Optional[datetime] = None
+    status: str
+    jobs_fetched: int = 0
+    error: Optional[str] = None
+    duration: Optional[float] = None
 
 
 class ExperienceLog(BaseModel):

@@ -76,9 +76,15 @@ def trigger():
         total_new_relevant = sum(r.get("relevant_postings", 0) for r in result if r.get("status") == "success")
         
         # Reclassify active postings against current candidate preferences
-        reclass_stats = db.reclassify_all_postings()
-        active_prefs = db.get_active_preferences()
-        unnotified = db.get_unnotified_relevant_postings(preferences=active_prefs)
+        try:
+            reclass_stats = db.reclassify_all_postings()
+            active_prefs = db.get_active_preferences()
+            unnotified = db.get_unnotified_relevant_postings(preferences=active_prefs)
+        except Exception as exc:
+            logger.warning(f"Reclassification or preferences lookup failed: {exc}")
+            reclass_stats = {}
+            active_prefs = {}
+            unnotified = []
         
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         LATEST_TELEMETRY = {
@@ -164,11 +170,22 @@ def run_digest(
         total_new_relevant = sum(r.get("relevant_postings", 0) for r in run_results if r.get("status") == "success")
 
         # 2. Reclassify active postings against current candidate preferences
-        db.reclassify_all_postings()
+        try:
+            db.reclassify_all_postings()
+        except Exception as exc:
+            logger.warning(f"Reclassification skipped or failed: {exc}")
 
         # 3. Compile and dispatch Resend digest with atomic zero-duplicate claim
         to_email = req.to_email if req else None
         digest_res = notification_service.send_digest_notification(to_email=to_email, db_manager=db)
+
+        # 4. Storage & Retention Cleanup (Neon free tier limit protection)
+        try:
+            cleanup_stats = db.cleanup_old_data()
+            logger.info(f"Retention cleanup completed: {cleanup_stats}")
+        except Exception as exc:
+            logger.warning(f"Retention cleanup skipped or failed: {exc}")
+            cleanup_stats = {"deleted_postings": 0, "pruned_raw_json": 0, "pruned_snapshots": 0, "pruned_health_records": 0}
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         LATEST_TELEMETRY = {
@@ -183,6 +200,7 @@ def run_digest(
                 f"[{now_str}] Checked {len(run_results)} companies ({successful} successful).",
                 f"[{now_str}] Discovered {total_new} new postings ({total_new_relevant} relevant).",
                 f"[{now_str}] Digest status: {digest_res.get('message')}",
+                f"[{now_str}] Retention cleanup: deleted {cleanup_stats.get('deleted_postings', 0)} old postings, cleared {cleanup_stats.get('pruned_raw_json', 0)} raw_json payloads, pruned {cleanup_stats.get('pruned_snapshots', 0)} snapshots.",
             ],
         }
 
@@ -198,6 +216,7 @@ def run_digest(
             "notified_ids": digest_res.get("notified_ids", []),
             "resend_id": digest_res.get("resend_id"),
             "dev_mode": digest_res.get("dev_mode", False),
+            "cleanup": cleanup_stats,
             "results": run_results,
         }
     except HTTPException:

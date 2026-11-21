@@ -67,7 +67,7 @@ class TestIngestionPipeline(unittest.TestCase):
         result = self.pipeline.run_for_company(self.company, adapter=mock_adapter)
 
         # 1. Snapshot created
-        self.mock_db.create_snapshot.assert_called_once_with(10, mock_payload)
+        self.mock_db.create_snapshot.assert_called_once_with(10, mock_payload, extracted_postings=extracted)
 
         # 2. Existing postings queried
         self.mock_db.get_postings_for_company.assert_called_once_with(10)
