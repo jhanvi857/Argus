@@ -125,18 +125,26 @@ global_fintech:
     oa_platform: "HackerRank / CodeSignal"
     hiring_process: "OA -> 2 technical interviews"
   - name: PayPal
-    careers_page_url: https://careers.pypl.com
-    ats_type: workday
+    careers_page_url: https://paypal.eightfold.ai/careers
+    ats_type: eightfold
+    ats_url: https://paypal.eightfold.ai
     oa_platform: "HackerRank"
     hiring_process: "OA -> 3-4 rounds"
   - name: Visa
     careers_page_url: https://corporate.visa.com/en/careers.html
+    # Status: pending browser verification.
+    # Visa's Workday host (visa.wd5.myworkdayjobs.com) redirects automated bot/script requests
+    # to static.community.workday.com/maintenance-page.html.
+    # Pre-configured tenant and client sites below for activation once verified off maintenance:
+    # tenant: visa, client_site: Visa_Early_Careers (or visa)
+    # ats_url: https://visa.wd5.myworkdayjobs.com/wday/cxs/visa/Visa_Early_Careers/jobs
     ats_type: custom
     oa_platform: "HackerRank"
     hiring_process: "OA -> technical + HM rounds"
   - name: Mastercard
     careers_page_url: https://careers.mastercard.com
     ats_type: workday
+    ats_url: https://mastercard.wd1.myworkdayjobs.com/wday/cxs/mastercard/CorporateCareers/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> panel interviews"
   - name: Block (Square)
@@ -269,11 +277,13 @@ enterprise_mnc:
   - name: Adobe
     careers_page_url: https://careers.adobe.com
     ats_type: workday
+    ats_url: https://adobe.wd5.myworkdayjobs.com/wday/cxs/adobe/external_experienced/jobs
     oa_platform: "HackerRank (Adobe hackathons for campus)"
     hiring_process: "Hackathon/OA -> interviews"
   - name: Salesforce
     careers_page_url: https://careers.salesforce.com
     ats_type: workday
+    ats_url: https://salesforce.wd12.myworkdayjobs.com/wday/cxs/salesforce/External_Career_Site/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: SAP Labs India
@@ -289,11 +299,13 @@ enterprise_mnc:
   - name: Cisco
     careers_page_url: https://jobs.cisco.com
     ats_type: workday
+    ats_url: https://cisco.wd5.myworkdayjobs.com/wday/cxs/cisco/Cisco_Jobs/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: VMware (Broadcom)
     careers_page_url: https://careers.broadcom.com
     ats_type: workday
+    ats_url: https://broadcom.wd1.myworkdayjobs.com/wday/cxs/broadcom/External_Career/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: Intuit
@@ -335,6 +347,7 @@ enterprise_mnc:
   - name: Walmart Global Tech
     careers_page_url: https://careers.walmart.com/global-tech
     ats_type: workday
+    ats_url: https://walmart.wd504.myworkdayjobs.com/wday/cxs/walmart/WalmartExternal/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: Goldman Sachs
@@ -346,6 +359,7 @@ enterprise_mnc:
   - name: Morgan Stanley
     careers_page_url: https://www.morganstanley.com/people-opportunities
     ats_type: workday
+    ats_url: https://ms.wd5.myworkdayjobs.com/wday/cxs/ms/External/jobs
     oa_platform: "HackerRank / Codility"
     hiring_process: "OA -> interviews"
   - name: JPMorgan Chase
@@ -371,6 +385,7 @@ enterprise_mnc:
   - name: Wells Fargo
     careers_page_url: https://www.wellsfargojobs.com
     ats_type: workday
+    ats_url: https://wf.wd1.myworkdayjobs.com/wday/cxs/wf/WellsFargoJobs/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: American Express
@@ -395,21 +410,25 @@ chips_systems_infra:
   - name: Nvidia
     careers_page_url: https://www.nvidia.com/en-us/about-nvidia/careers/
     ats_type: workday
+    ats_url: https://nvidia.wd5.myworkdayjobs.com/wday/cxs/nvidia/NVIDIAExternalCareerSite/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews (CUDA/systems focus)"
   - name: Qualcomm
     careers_page_url: https://www.qualcomm.com/company/careers
     ats_type: workday
+    ats_url: https://qualcomm.wd12.myworkdayjobs.com/wday/cxs/qualcomm/External/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: Intel
     careers_page_url: https://jobs.intel.com
     ats_type: workday
+    ats_url: https://intel.wd1.myworkdayjobs.com/wday/cxs/intel/External/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: AMD
     careers_page_url: https://careers.amd.com
     ats_type: workday
+    ats_url: https://amd.wd1.myworkdayjobs.com/wday/cxs/amd/AMD_Careers/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: Arm
@@ -425,6 +444,7 @@ chips_systems_infra:
   - name: Juniper Networks
     careers_page_url: https://careers.juniper.net
     ats_type: workday
+    ats_url: https://hpe.wd5.myworkdayjobs.com/wday/cxs/hpe/Jobsathpe/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
   - name: Samsung R&D Institute India
@@ -435,6 +455,7 @@ chips_systems_infra:
   - name: Western Digital
     careers_page_url: https://jobs.westerndigital.com
     ats_type: workday
+    ats_url: https://wdc.wd5.myworkdayjobs.com/wday/cxs/wdc/WDC_Careers/jobs
     oa_platform: "HackerRank"
     hiring_process: "OA -> interviews"
 

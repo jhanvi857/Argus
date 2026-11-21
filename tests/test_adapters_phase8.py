@@ -185,6 +185,36 @@ class TestPhase8Adapters(unittest.TestCase):
         self.assertEqual(postings[0].location, "Gurugram, HR, India")
         self.assertIn("554433", postings[0].url)
 
+    def test_eightfold_pcsx_adapter_parsing(self):
+        """Verify Eightfold PCSX search JSON parsing for PayPal."""
+        sample_pcsx_json = {
+            "status": 200,
+            "data": {
+                "positions": [
+                    {
+                        "id": 274922982812,
+                        "displayJobId": "R0138587",
+                        "name": "Cybersecurity Intern - Summer 2027",
+                        "locations": ["San Jose, California, United States of America"],
+                        "department": "Intern",
+                        "positionUrl": "/careers/job/274922982812",
+                    }
+                ]
+            }
+        }
+        adapter = EightfoldAdapter(
+            company_name="PayPal",
+            careers_url="https://paypal.eightfold.ai/careers",
+            ats_url="https://paypal.eightfold.ai",
+        )
+        postings = adapter.parse_postings(sample_pcsx_json)
+        self.assertEqual(len(postings), 1)
+        self.assertEqual(postings[0].external_id, "274922982812")
+        self.assertEqual(postings[0].title, "Cybersecurity Intern - Summer 2027")
+        self.assertEqual(postings[0].team, "Intern")
+        self.assertIn("San Jose", postings[0].location)
+        self.assertEqual(postings[0].url, "https://paypal.eightfold.ai/careers/job/274922982812")
+
     def test_registry_resolution_for_enterprise_companies(self):
         """Verify registry resolves adapters correctly by name and ats_type."""
         goldman_adapter = get_adapter("Goldman Sachs", "https://www.goldmansachs.com/careers/", "goldman")
