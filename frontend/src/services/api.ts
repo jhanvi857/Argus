@@ -1091,6 +1091,18 @@ export class ArgusDataService {
     return this.getCompanies();
   }
 
+  public static async getCompanyHealth(): Promise<any[]> {
+    try {
+      const res = await fetch(buildApiUrl('/companies/health'));
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (e) {
+      console.warn('Failed to fetch company health summary:', e);
+    }
+    return [];
+  }
+
   public static resetAllData(): void {
     localStorage.clear();
     AuthService.resetAllUsers();

@@ -38,6 +38,20 @@ export interface Company {
   enabled?: boolean;
 }
 
+export interface CompanyHealthItem {
+  company_id: number;
+  company_name: string;
+  ats_type: string;
+  careers_page_url: string;
+  last_checked_at?: string;
+  last_status?: string;
+  last_jobs_fetched?: number;
+  last_error?: string;
+  last_duration?: number;
+  last_ran_at?: string;
+  consecutive_failures: number;
+}
+
 export type PostingStatus = 'new' | 'reviewed' | 'applied' | 'ignored' | 'closed' | 'needs_review';
 
 export interface Posting {

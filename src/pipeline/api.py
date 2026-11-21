@@ -379,6 +379,18 @@ def sync_companies():
     return {"status": "ok", "synced_count": count}
 
 
+@app.get("/companies/health")
+def get_companies_health():
+    """Returns per-company health telemetry, consecutive failure counts, and last run stats."""
+    from src.db.db_manager import DatabaseManager
+    db = DatabaseManager()
+    try:
+        return db.get_company_health_summary()
+    except Exception as exc:
+        logger.error(f"Failed to fetch company health summary: {exc}")
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 # =============================================================================
 # Postings & Opportunities Endpoints
 # =============================================================================

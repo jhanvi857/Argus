@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Radio,
   Zap,
@@ -9,7 +9,8 @@ import {
   Layers,
   ArrowRight,
   SlidersHorizontal,
-  Globe
+  Globe,
+  AlertTriangle
 } from 'lucide-react';
 import { UserProfile, Posting, Application, AppRoute, PostingStatus, UserPreferences } from '../../types';
 import { ArgusDataService } from '../../services/api';
@@ -57,9 +58,10 @@ const getTimeAgo = (dateStr: string) => {
 export const filterPostingByPreferences = (
   p: Posting,
   preferences?: UserPreferences,
-  activeRoleLevelOverride?: 'all' | 'intern' | 'new_grad' | 'experienced'
+  activeRoleLevelOverride?: 'all' | 'intern' | 'new_grad' | 'experienced',
+  includeIrrelevant: boolean = false
 ): boolean => {
-  if (!p.relevant) return false;
+  if (!includeIrrelevant && !p.relevant) return false;
 
   // 1. Role level filter
   const roleLevel = activeRoleLevelOverride || preferences?.role_level || 'all';
@@ -137,6 +139,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const [activeRoleLevel, setActiveRoleLevel] = useState<'all' | 'intern' | 'new_grad' | 'experienced'>(
     currentUser.preferences?.role_level || 'all'
   );
+  const [includeIrrelevant, setIncludeIrrelevant] = useState<boolean>(false);
+  const [companyHealthList, setCompanyHealthList] = useState<any[]>([]);
+
+  useEffect(() => {
+    ArgusDataService.getCompanyHealth().then(data => {
+      if (Array.isArray(data)) {
+        setCompanyHealthList(data);
+      }
+    });
+  }, []);
+
+  const unhealthyCompanies = companyHealthList.filter(
+    c => (c.consecutive_failures && c.consecutive_failures >= 2) || (c.last_status && c.last_status !== 'success')
+  );
 
   const handleQuickSwitchRoleLevel = (lvl: 'all' | 'intern' | 'new_grad' | 'experienced') => {
     setActiveRoleLevel(lvl);
@@ -161,8 +177,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   };
 
   // Derived real data strictly from state filtered by active user preferences
-  const newRelevantPostings = postings.filter(p => p.status === 'new' && filterPostingByPreferences(p, currentUser.preferences, activeRoleLevel));
-  const matchesCount = postings.filter(p => (p.status === 'reviewed' || p.status === 'applied') && filterPostingByPreferences(p, currentUser.preferences, activeRoleLevel)).length;
+  const newRelevantPostings = postings.filter(p => p.status === 'new' && filterPostingByPreferences(p, currentUser.preferences, activeRoleLevel, includeIrrelevant));
+  const matchesCount = postings.filter(p => (p.status === 'reviewed' || p.status === 'applied') && filterPostingByPreferences(p, currentUser.preferences, activeRoleLevel, false)).length;
   const activeApplications = applications.filter(a => a.stage === 'applied' || a.stage === 'oa' || a.stage === 'interview' || a.stage === 'offer');
   const interviewCount = applications.filter(a => a.stage === 'interview').length;
 
@@ -247,6 +263,35 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           Here's what's new with your job search.
         </p>
       </div>
+
+      {/* ── ATS Endpoint Health Warning Banner ── */}
+      {unhealthyCompanies.length > 0 && (
+        <div style={{
+          backgroundColor: '#fffbeb',
+          border: '1px solid #fde68a',
+          borderRadius: 'var(--border-radius-md)',
+          padding: '12px 18px',
+          marginBottom: '20px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '12px'
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <AlertTriangle size={18} color="#d97706" />
+            <span style={{ fontSize: '13.5px', color: '#92400e' }}>
+              <strong>{unhealthyCompanies.length} ATS endpoints</strong> reporting warnings or 0 jobs for consecutive runs ({unhealthyCompanies.slice(0, 3).map(c => c.company_name).join(', ')}{unhealthyCompanies.length > 3 ? '...' : ''}).
+            </span>
+          </div>
+          <button
+            className="btn-ghost btn-sm"
+            onClick={() => onNavigate('preferences')}
+            style={{ color: '#b45309', fontSize: '12px', fontWeight: 600, padding: '4px 8px' }}
+          >
+            Review Status →
+          </button>
+        </div>
+      )}
 
       {/* ── Active Differential Preferences & 1-Click Stage Switcher ── */}
       <div style={{
@@ -382,10 +427,28 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       }}>
         {/* Left Column: Latest Relevant Postings */}
         <div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-            <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--gray-900)' }}>
-              Latest Relevant Postings
-            </h2>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <h2 style={{ fontSize: '16px', fontWeight: 700, color: 'var(--gray-900)' }}>
+                {includeIrrelevant ? 'All Ingested Postings' : 'Latest Relevant Postings'}
+              </h2>
+              <button
+                className="btn-ghost btn-sm"
+                onClick={() => setIncludeIrrelevant(!includeIrrelevant)}
+                style={{
+                  fontSize: '11.5px',
+                  padding: '3px 9px',
+                  borderRadius: '12px',
+                  background: includeIrrelevant ? 'rgba(239, 68, 68, 0.1)' : 'var(--gray-100)',
+                  color: includeIrrelevant ? '#b91c1c' : 'var(--gray-600)',
+                  fontWeight: 600,
+                  border: '1px solid ' + (includeIrrelevant ? 'rgba(239, 68, 68, 0.2)' : 'var(--gray-200)')
+                }}
+                title={includeIrrelevant ? "Click to show only relevant postings" : "Click to view postings flagged as irrelevant"}
+              >
+                {includeIrrelevant ? 'Showing Irrelevant' : 'Show Irrelevant'}
+              </button>
+            </div>
             {newRelevantPostings.length > 0 && (
               <button
                 className="btn-ghost btn-sm"
@@ -458,6 +521,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           {posting.company_name} · {typeof posting.location === 'string' ? posting.location : (posting.location as any)?.name || 'Multiple Locations'}
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                          {posting.relevant === false && (
+                            <span
+                              className="badge-tag"
+                              style={{
+                                fontSize: '11px',
+                                padding: '2px 8px',
+                                backgroundColor: '#fee2e2',
+                                color: '#991b1b',
+                                border: '1px solid #fecaca',
+                                fontWeight: 600
+                              }}
+                              title="Flagged as irrelevant by classifier (role or location mismatch)"
+                            >
+                              Irrelevant: Role/Location Mismatch
+                            </span>
+                          )}
                           {posting.team && (
                             <span className="badge-tag" style={{ fontSize: '11px', padding: '2px 8px' }}>
                               {posting.team}

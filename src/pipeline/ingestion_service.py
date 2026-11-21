@@ -1,6 +1,7 @@
 """Ingestion pipeline executing ATS fetch -> Snapshot persistence -> Diff -> Postings write."""
 from typing import Optional, Union, List, Dict, Any
 import logging
+import time
 from pydantic import BaseModel, Field
 
 from src.db.db_manager import DatabaseManager
@@ -29,6 +30,10 @@ class IngestionResult(BaseModel):
     unchanged_count: int
     closed_count: int
     diff_result: DiffResult
+    status: str = "success"
+    jobs_fetched: int = 0
+    error: Optional[str] = None
+    duration: float = 0.0
 
 
 class IngestionPipeline:
@@ -74,7 +79,9 @@ class IngestionPipeline:
             )
 
         logger.info(f"[{company_record.name}] Fetching ATS payload via {adapter.__class__.__name__}...")
+        start_time = time.time()
         raw_payload, extracted_postings = adapter.fetch_and_parse()
+        duration = time.time() - start_time
 
         # Step 2: Store snapshot in PostgreSQL with normalized deduplication
         snapshot_id = self.db.create_snapshot(
@@ -85,6 +92,38 @@ class IngestionPipeline:
         # Step 3: Fetch existing postings and run diff engine
         existing_postings = self.db.get_postings_for_company(company_record.id)
         diff_res = DiffEngine.diff(existing_postings, extracted_postings)
+
+        # Evaluate health status: treat "awaiting_custom_adapter" and 0 jobs from previously non-empty company as warnings
+        run_status = "success"
+        run_error: Optional[str] = None
+
+        if isinstance(raw_payload, dict):
+            if raw_payload.get("status") == "awaiting_custom_adapter":
+                run_status = "warning"
+                run_error = "Awaiting custom adapter"
+            elif raw_payload.get("error"):
+                run_error = str(raw_payload.get("error"))
+                run_status = "warning" if len(extracted_postings) > 0 else "failed"
+
+        existing_count = len(existing_postings)
+        if len(extracted_postings) == 0 and run_status == "success":
+            run_status = "warning"
+            if existing_count > 0:
+                run_error = f"0 jobs fetched from previously active company ({existing_count} in DB)"
+            else:
+                run_error = "0 jobs fetched"
+
+        if hasattr(self.db, "record_company_health"):
+            try:
+                self.db.record_company_health(
+                    company_id=company_record.id,
+                    status=run_status,
+                    jobs_fetched=len(extracted_postings),
+                    error=run_error,
+                    duration=round(duration, 2),
+                )
+            except Exception as h_err:
+                logger.debug(f"[{company_record.name}] Health recording skipped/failed: {h_err}")
 
         # Step 4: Run new postings through Ingestion LangGraph
         relevant_count = 0
@@ -174,6 +213,10 @@ class IngestionPipeline:
             unchanged_count=len(diff_res.unchanged_postings),
             closed_count=len(diff_res.closed_external_ids),
             diff_result=diff_res,
+            status=run_status,
+            jobs_fetched=len(extracted_postings),
+            error=run_error,
+            duration=round(duration, 2),
         )
 
     def _resolve_company(self, company: Union[str, int, Company, CompanyConfig]) -> Company:
@@ -222,7 +265,10 @@ def run_all(pipeline: Optional[IngestionPipeline] = None) -> List[Dict[str, Any]
             results.append(
                 {
                     "company": comp.name,
-                    "status": "success",
+                    "status": res.status,
+                    "jobs_fetched": res.jobs_fetched,
+                    "error": res.error,
+                    "duration": res.duration,
                     "new_postings": res.new_count,
                     "relevant_postings": res.relevant_count,
                     "duplicate_postings": res.duplicate_count,
@@ -233,15 +279,29 @@ def run_all(pipeline: Optional[IngestionPipeline] = None) -> List[Dict[str, Any]
                 }
             )
             logger.info(
-                f"[{comp.name}] Finished -> New: {res.new_count} ({res.relevant_count} relevant), Active: {res.unchanged_count}"
+                f"[{comp.name}] Finished -> Status: {res.status}, Jobs: {res.jobs_fetched}, New: {res.new_count} ({res.relevant_count} relevant), Active: {res.unchanged_count}"
             )
         except Exception as ex:
             logger.error(f"[{comp.name}] Ingestion failed: {ex}", exc_info=True)
+            if hasattr(pipe.db, "record_company_health"):
+                try:
+                    c_rec = pipe._resolve_company(comp)
+                    pipe.db.record_company_health(
+                        company_id=c_rec.id,
+                        status="failed",
+                        jobs_fetched=0,
+                        error=str(ex),
+                        duration=0.0,
+                    )
+                except Exception:
+                    pass
             results.append(
                 {
                     "company": comp.name,
                     "status": "failed",
+                    "jobs_fetched": 0,
                     "error": str(ex),
+                    "duration": 0.0,
                 }
             )
 

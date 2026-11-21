@@ -434,6 +434,9 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
                       <span style={{ fontSize: '11px', color: 'var(--gray-500)' }}>
                         • First seen {posting.first_seen_at}
                       </span>
+                      {posting.relevant === false && (
+                        <span style={{ fontSize: '10px', fontWeight: 800, color: '#991b1b', background: '#fee2e2', border: '1px solid #fecaca', padding: '2px 7px', borderRadius: '4px', letterSpacing: '0.4px' }}>IRRELEVANT</span>
+                      )}
                       {posting.status === 'reviewed' && (
                         <span className="badge-tag-cream" style={{ fontSize: '10.5px' }}>INTERESTED</span>
                       )}

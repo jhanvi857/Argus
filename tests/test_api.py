@@ -91,5 +91,35 @@ class TestIngestionAPI(unittest.TestCase):
         self.assertEqual(data["recommended_project_ids"], ["nioflow"])
 
 
+    @patch("src.db.db_manager.DatabaseManager.get_company_health_summary")
+    def test_get_companies_health_endpoint(self, mock_health_summary):
+        """Verify GET /companies/health returns company telemetry status."""
+        mock_health_summary.return_value = [
+            {
+                "company_id": 1,
+                "company_name": "Citadel",
+                "last_run": "2026-11-21T10:00:00Z",
+                "last_status": "success",
+                "last_jobs_fetched": 15,
+                "consecutive_failures": 0,
+            },
+            {
+                "company_id": 2,
+                "company_name": "CustomCorp",
+                "last_run": "2026-11-21T10:00:00Z",
+                "last_status": "warning",
+                "last_jobs_fetched": 0,
+                "last_error": "awaiting_custom_adapter",
+                "consecutive_failures": 3,
+            }
+        ]
+        response = self.client.get("/companies/health")
+        self.assertEqual(response.status_code, 200)
+        data = response.json()
+        self.assertEqual(len(data), 2)
+        self.assertEqual(data[0]["company_name"], "Citadel")
+        self.assertEqual(data[1]["consecutive_failures"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()
