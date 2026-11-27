@@ -78,20 +78,25 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
     });
   };
 
-  const getLocationCount = (countryId: string): number => {
-    if (countryId === 'all') return postings.length;
-    return postings.filter(p => matchesLocationPreset(p, countryId)).length;
+  const isExpired = (p: Posting): boolean => {
+    if (!p.deadline) return false;
+    const t = Date.parse(p.deadline.replace(' ', 'T'));
+    return !Number.isNaN(t) && t < Date.now();
   };
 
-  // Filter list
-  const filteredPostings = postings.filter(p => {
-    if (filterOnlyRelevant && !p.relevant) return false;
-    if (statusFilter !== 'all' && p.status !== statusFilter) return false;
-    if (roleLevelFilter === 'intern' && !isInternPosting(p)) return false;
-    if (roleLevelFilter === 'new_grad' && !isNewGradPosting(p)) return false;
-    if (roleLevelFilter === 'experienced' && !isExperiencedPosting(p)) return false;
+  const matchesRole = (p: Posting, level: 'all' | 'intern' | 'new_grad' | 'experienced'): boolean => {
+    if (level === 'intern') return isInternPosting(p);
+    if (level === 'new_grad') return isNewGradPosting(p);
+    if (level === 'experienced') return isExperiencedPosting(p);
+    return true;
+  };
+
+  const matchesFilters = (p: Posting, exclude?: 'status' | 'location' | 'role'): boolean => {
+    if (filterOnlyRelevant && (!p.relevant || isExpired(p))) return false;
+    if (exclude !== 'status' && statusFilter !== 'all' && p.status !== statusFilter) return false;
+    if (exclude !== 'role' && !matchesRole(p, roleLevelFilter)) return false;
     if (selectedCompanyId !== null && p.company_id !== selectedCompanyId) return false;
-    if (selectedLocation !== 'all' && !matchesLocationPreset(p, selectedLocation)) return false;
+    if (exclude !== 'location' && selectedLocation !== 'all' && !matchesLocationPreset(p, selectedLocation)) return false;
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       const locStr = typeof p.location === 'string' ? p.location : (p.location as any)?.name || 'Multiple Locations';
@@ -103,7 +108,19 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
       if (!matchTitle && !matchComp && !matchTeam && !matchLoc && !matchSkills) return false;
     }
     return true;
-  });
+  };
+
+  const matchesBaseFilters = (p: Posting): boolean => matchesFilters(p, 'role');
+
+  const locationBaseFiltered = postings.filter(p => matchesFilters(p, 'location'));
+  const getLocationCount = (countryId: string): number => {
+    if (countryId === 'all') return locationBaseFiltered.length;
+    return locationBaseFiltered.filter(p => matchesLocationPreset(p, countryId)).length;
+  };
+
+  // Filter list
+  const baseFiltered = postings.filter(matchesBaseFilters);
+  const filteredPostings = postings.filter(p => matchesBaseFilters(p) && matchesRole(p, roleLevelFilter));
 
   const displayCompanies = companies.length > 0 
     ? companies 
@@ -122,20 +139,21 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
         } as Company;
       });
 
+  const statusBaseFiltered = postings.filter(p => matchesFilters(p, 'status'));
   const statusCounts = {
-    all: postings.length,
-    new: postings.filter(p => p.status === 'new').length,
-    reviewed: postings.filter(p => p.status === 'reviewed').length,
-    needs_review: postings.filter(p => p.status === 'needs_review').length,
-    applied: postings.filter(p => p.status === 'applied').length,
-    ignored: postings.filter(p => p.status === 'ignored').length
+    all: statusBaseFiltered.length,
+    new: statusBaseFiltered.filter(p => p.status === 'new').length,
+    reviewed: statusBaseFiltered.filter(p => p.status === 'reviewed').length,
+    needs_review: statusBaseFiltered.filter(p => p.status === 'needs_review').length,
+    applied: statusBaseFiltered.filter(p => p.status === 'applied').length,
+    ignored: statusBaseFiltered.filter(p => p.status === 'ignored').length
   };
 
   const roleCounts = {
-    all: postings.length,
-    intern: postings.filter(p => isInternPosting(p)).length,
-    new_grad: postings.filter(p => isNewGradPosting(p)).length,
-    experienced: postings.filter(p => isExperiencedPosting(p)).length
+    all: baseFiltered.length,
+    intern: baseFiltered.filter(p => matchesRole(p, 'intern')).length,
+    new_grad: baseFiltered.filter(p => matchesRole(p, 'new_grad')).length,
+    experienced: baseFiltered.filter(p => matchesRole(p, 'experienced')).length
   };
 
 
@@ -243,7 +261,7 @@ export const OpportunitiesView: React.FC<OpportunitiesViewProps> = ({
               onChange={e => setSelectedLocation(e.target.value)}
               style={{ fontSize: '12.5px', padding: '6px 10px', height: '34px', minWidth: '220px' }}
             >
-              <option value="all">All Global Locations ({postings.length})</option>
+              <option value="all">All Global Locations ({getLocationCount('all')})</option>
               {['Remote', 'Americas', 'Europe', 'Asia Pacific', 'Middle East & Africa'].map(region => {
                 const regionCountries = GLOBAL_COUNTRIES.filter(c => c.region === region);
                 return (
